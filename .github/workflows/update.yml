@@ -119,7 +119,12 @@ jobs:
               pip install -q -r requirements-backtest.txt
               timeout 40m python -m research.cb_market > /dev/null || echo "CB 溫度計回測失敗"
               timeout 50m python -m research.cb_signals | tail -40 || echo "CB 訊號回測失敗"
+              timeout 50m python -m research.cb_annual | tail -30 || echo "CB 年化回測失敗"
+              python -m research.catalog || echo "回測總表更新失敗"
             fi
+            # 大盤下殺與反彈統計（#/rebound）：每晚用最新長期資料庫重算
+            pip install -q pandas
+            timeout 20m python -m pipeline.rebound || echo "大盤反彈統計失敗"
           elif [ "${{ steps.pick.outputs.job }}" = "backfill" ]; then
             python -m pipeline.run backfill 120 && python -m pipeline.run all
           else

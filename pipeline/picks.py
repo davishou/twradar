@@ -217,7 +217,9 @@ def build(today: date | None = None, holidays: set[date] | None = None, reserved
         p0 = a[h["entry_i"]] if a else None
         p1 = next((a[j] for j in range(last, h["entry_i"] - 1, -1) if a[j] is not None), None)
         cur.append({"code": h["code"], "name": h["name"], "ym": h["ym"], "entry": days[h["entry_i"]].isoformat(),
-                    "held_days": last - h["entry_i"], "left_days": h["exit_i"] - last,
+                    "held_days": last - h["entry_i"], "left_days": h["exit_i"] - last, "total_days": h["exit_i"] - h["entry_i"],
+                    "exit_est": _add_tdays(days[-1], h["exit_i"] - last, holidays or set()).isoformat(),
+                    "side": "long", "strat": "營收主力",
                     "stop_px": None if not p0 else round(p0 * (1 - STOP), 2), "close": None if not p1 else round(p1, 2),
                     "sell_next": h["why"] == "停損",          # 今天收盤觸發停損，下個交易日收盤賣
                     "ret": None if not p0 or not p1 else round(p1 / p0 - 1, 4)})
@@ -262,17 +264,52 @@ def build(today: date | None = None, holidays: set[date] | None = None, reserved
                      "pending": None if not pend else {"ym": pend["ym"], "entry_est": pend.get("entry_est"), "status": pend["status"],
                                                        "reported": pend["reported"], "reported_prev": pend["reported_prev"]}},
             "log": track(log, adj, days),
-            "book": _book(),
+            "book": _book(adj, days, holidays or set()),
             "latest_rev": f"{latest[0]}-{latest[1]:02d}" if latest else None,
             "rule": {"slots": SLOTS, "hold": HOLD, "stop": STOP, "min_liq": MIN_LIQ, "min_yoy": MIN_YOY, "excl": sorted(EXCL_IND)},
             "months": out_months[::-1], "holdings": cur, "free": SLOTS - len(cur), "closed": done[::-1],
             "sim_start": out_months[0]["entry"] if out_months else None}
 
 
-def _book() -> dict:
-    """短線事件部位（pipeline/strats.py 的紀錄），給選股頁顯示"""
+def _add_tdays(d: date, k: int, holidays: set[date]) -> date:
+    """d 之後第 k 個交易日（週末、休市日跳過）"""
+    for _ in range(max(0, k)):
+        d = next_trading_day(d, holidays)
+    return d
+
+
+def _tdays_between(a: date, b: date, holidays: set[date]) -> int:
+    """a（不含）到 b（含）之間有幾個交易日"""
+    n, x = 0, a
+    while x < b and n < 400:
+        x = next_trading_day(x, holidays)
+        n += 1
+    return n
+
+
+def _book(adj: dict | None = None, days: list[date] | None = None, holidays: set[date] | None = None) -> dict:
+    """短線事件部位（pipeline/strats.py 的紀錄），給選股頁顯示；持有中的加上已持有／剩餘交易日與目前報酬（放空時方向相反）"""
     b = read_json(config.STATE_DIR / "strat_book.json", {}) or {}
-    return {"planned": b.get("planned", [])[:60], "open": b.get("open", []), "closed": b.get("closed", [])[-60:]}
+    opens = []
+    for p in b.get("open", []):
+        p = dict(p)
+        if days:
+            di = {d.isoformat(): i for i, d in enumerate(days)}
+            i0, last = di.get(p.get("entry")), len(days) - 1
+            a = (adj or {}).get(p.get("code")) or []
+            if i0 is not None:
+                p["held_days"] = last - i0
+                cur = next((a[j] for j in range(last, i0 - 1, -1) if a and a[j] is not None), None)
+                if a and a[i0] and cur:
+                    r = cur / a[i0] - 1
+                    p["ret"] = round(-r if p.get("side") == "short" else r, 4)
+            try:
+                p["left_days"] = _tdays_between(days[-1], date.fromisoformat(p["exit"]), holidays or set())
+                p["total_days"] = (p.get("held_days") or 0) + p["left_days"]
+            except (KeyError, ValueError):
+                pass
+        opens.append(p)
+    return {"planned": b.get("planned", [])[:60], "open": opens, "closed": b.get("closed", [])[-60:]}
 
 
 def next_trading_day(d: date, holidays: set[date]) -> date:

@@ -199,10 +199,16 @@ def run() -> dict | None:
             for k in detect(f):
                 tags.setdefault(code, []).append([k, f["d"]])
     st = store.state(STATE, {}) or {}
-    res = {"date": last, "days": days, "tags": tags, "signals": [
-        {"key": k, "name": n, "kind": kind, "rule": rule, "source": src, "note": NOTES.get(k), **(st.get("stats", {}).get(k) or {})}
-        for k, n, kind, rule, src in SIGNALS],
-        "stats_range": st.get("range"), "stats_updated": st.get("updated"), "split": st.get("split")}
+    port = st.get("port") or {}
+    sigs = []
+    for k, n, kind, rule, src in SIGNALS:
+        x = {"key": k, "name": n, "kind": kind, "rule": rule, "source": src, "note": NOTES.get(k), **(st.get("stats", {}).get(k) or {})}
+        if k in port:          # 統一用資金曲線年化判定（research/cb_annual.py）；舊的『和全部 CB 比』判定留在 sig_verdict
+            x["sig_verdict"], x["verdict"], x["port"] = x.get("verdict"), port[k]["verdict"], port[k]
+        sigs.append(x)
+    res = {"date": last, "days": days, "tags": tags, "signals": sigs, "port_base": port.get("_base"),
+           "port_range": st.get("port_range"), "port_updated": st.get("port_updated"),
+           "stats_range": st.get("range"), "stats_updated": st.get("updated"), "split": st.get("split")}
     write_json(OUT, res)
     log.info("CB 訊號 %s：%d 檔有標記", last, len(tags))
     return res
@@ -210,7 +216,9 @@ def run() -> dict | None:
 
 def save_stats(stats: dict, rng: list[str], split: str) -> None:
     from datetime import date as _d
-    store.save_state(STATE, {"stats": stats, "range": rng, "split": split, "updated": _d.today().isoformat()})
+    st = store.state(STATE, {}) or {}
+    st.update({"stats": stats, "range": rng, "split": split, "updated": _d.today().isoformat()})   # 保留 port（年化回測）
+    store.save_state(STATE, st)
 
 
 def main() -> int:

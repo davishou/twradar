@@ -1108,7 +1108,7 @@ P.cb = async () => {
       const v = r[k]; if (lo === "" && hi === "") return true; if (v == null || v === "") return false;
       return (lo === "" || v >= (typeof v === "number" ? +lo : lo)) && (hi === "" || v <= (typeof v === "number" ? +hi : hi));
     });
-    const sf = sflt === "" ? () => true : sflt === "*" ? r => r.sig.length > 0 : sflt === "pass" ? r => r.sig.some(([k]) => SG[k].verdict === "通過") : r => r.sig.some(([k]) => k === sflt);
+    const sf = sflt === "" ? () => true : sflt === "*" ? r => r.sig.length > 0 : sflt === "pass" ? r => r.sig.some(([k]) => SIG_OK(SG[k].verdict)) : r => r.sig.some(([k]) => k === sflt);
     const out = rows.filter(r => f(r) && sf(r) && ok(r) && (g === "" || !!r.guaranteed === (g === "1"))
       && (!q || r.code.includes(q) || (r.name || "").includes(q) || (r.stock || "").includes(q) || (r.stock_name || "").includes(q)));
     document.getElementById("cn").textContent = `共 ${out.length} 檔`;
@@ -1118,7 +1118,7 @@ P.cb = async () => {
   if (sg) {
     const cnt = k => rows.filter(r => r.sig.some(([x]) => x === k)).length;
     const sl = [...sg.signals].sort((a, b) => SIG_ORD[a.verdict] - SIG_ORD[b.verdict] || (a.kind === "警") - (b.kind === "警")).filter(s => cnt(s.key));
-    chips(document.getElementById("sf"), [["", "不限"], ["pass", `★ 回測通過 ${rows.filter(r => r.sig.some(([k]) => SG[k].verdict === "通過")).length}`],
+    chips(document.getElementById("sf"), [["", "不限"], ["pass", `★ 回測成立 ${rows.filter(r => r.sig.some(([k]) => SIG_OK(SG[k].verdict))).length}`],
       ["*", `有任何訊號 ${rows.filter(r => r.sig.length).length}`], ...sl.map(s => [s.key, `${s.kind === "警" ? "⚠" : ""}${s.name} ${cnt(s.key)}`])], "", v => { sflt = v; apply(); });
   }
   document.getElementById("cq").oninput = e => { q = e.target.value.trim(); apply(); };
@@ -1135,8 +1135,11 @@ P.cb = async () => {
 };
 
 // ---- CB 訊號（鄭詩翰的規則寫成程式＋歷史回測）----
-const SIG_ORD = {"通過": 0, "只有一段有效": 1, "樣本不足": 2, "未通過": 3};
-const SIG_VC = {"通過": "ok", "只有一段有效": "mid", "樣本不足": "na", "未通過": "no"};
+const SIG_ORD = {"成立": 0, "通過": 0, "部分": 1, "只有一段有效": 1, "樣本不足": 2, "不成立": 3, "未通過": 3};
+const SIG_VC = {"成立": "ok", "通過": "ok", "部分": "mid", "只有一段有效": "mid", "樣本不足": "na", "不成立": "no", "未通過": "no"};
+const SIG_OK = v => v === "成立" || v === "通過";
+// CB 策略的年化回測（research/cb_annual.py）：disc＝1 原價、0.3＝3 折
+const portOf = (s, disc = 0.3, hold) => { const P = s?.port; if (!P) return null; const h = hold || P.best || "h60"; return P[h + (disc === 0.3 ? "_d3" : "")] || P[h]; };
 const p1 = x => x == null ? "—" : `${x > 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
 const p0 = x => x == null ? "—" : `${Math.round(x * 100)}%`;
 const sigMap = sg => Object.fromEntries((sg?.signals || []).map(s => [s.key, s]));
@@ -1147,11 +1150,10 @@ function sigTags(sg, code) {   // 一檔 CB 近幾日的訊號（同訊號只留
 }
 function sigTag(s, d, today) {
   if (!s) return "";
-  const good = s.verdict === "通過", warn = s.kind === "警";
-  const a = s.all || {};
+  const good = SIG_OK(s.verdict), warn = s.kind === "警";
+  const x = portOf(s);
   const tip = `${s.name}（${warn ? "警訊" : "做多"}，回測${s.verdict}）\n規則：${s.rule}\n觸發日 ${d}` +
-    (a.cbx60 != null ? `\n歷史 ${a.n} 次：之後 60 日 CB 平均 ${p1(a.cb60)}（全部 CB ${p1(a.cbbase60)}）` +
-      `\n${warn ? `大賠（≤−10%）機率 ${p0(a.loss)}（全部 CB ${p0(a.lossbase)}）` : `大賺（≥+20%）機率 ${p0(a.big)}（全部 CB ${p0(a.bigbase)}）`}` : "");
+    (x ? `\n照訊號${s.port.side}、持有 ${s.port.best.slice(1)} 日（3 折手續費）：年化 ${p1(x.cagr)}、最大回落 ${p1(x.mdd)}\n每筆平均 ${p1(x.mean)}、賺錢機率 ${p0(x.win)}` : "");
   return `<a class="stag ${warn ? "w" : good ? "g" : "b"}" href="#/cbsig/${esc(s.key)}" title="${esc(tip)}">${warn ? "⚠" : good ? "★" : ""}${esc(s.name)}${d !== today ? `<small>${esc(d.slice(5).replace("-", "/"))}</small>` : ""}</a>`;
 }
 
@@ -1163,65 +1165,79 @@ P.cbsig = async (key) => {
   const hits = {};
   for (const code of Object.keys(sg.tags)) for (const [k, d] of sigTags(sg, code)) (hits[k] ||= []).push([code, d]);
   for (const k in hits) hits[k].sort((a, b) => b[1].localeCompare(a[1]) || a[0].localeCompare(b[0]));
-  const list = [...sg.signals].sort((a, b) => (SIG_ORD[a.verdict] ?? 9) - (SIG_ORD[b.verdict] ?? 9) || (a.kind === "警") - (b.kind === "警"));
-  const rng = sg.stats_range || [], days = sg.days || [];
-  const vd = s => `<span class="vd ${SIG_VC[s.verdict] || "na"}">${s.verdict === "通過" ? "✓ 回測通過" : s.verdict === "未通過" ? "✗ 回測未通過" : esc(s.verdict)}</span>`;
+  let disc = 0.3;
+  const cg = s => portOf(s, disc)?.cagr ?? -9;
+  const order = () => [...sg.signals].sort((a, b) => (SIG_ORD[a.verdict] ?? 9) - (SIG_ORD[b.verdict] ?? 9) || cg(b) - cg(a));
+  const rng = sg.port_range || sg.stats_range || [], days = sg.days || [];
+  const vd = s => `<span class="vd ${SIG_VC[s.verdict] || "na"}">${SIG_OK(s.verdict) ? "✓ 成立" : s.verdict === "不成立" || s.verdict === "未通過" ? "✗ 不成立" : esc(s.verdict)}</span>`;
   const kd = s => s.kind === "警" ? '<span class="tag warn">警訊</span>' : '<span class="tag up">做多</span>';
-  const vs = (x, b, warn) => x == null ? "—" : `<b class="${x > b * 1.2 ? (warn ? "down" : "up") : x < b ? "muted" : ""}">${p0(x)}</b> <span class="small muted">／全部 ${p0(b)}</span>`;
   const xs = x => x == null ? "—" : `<b class="${x > 0.005 ? "up" : x < -0.005 ? "down" : "muted"}">${p1(x)}</b>`;
+  const P1 = x => x == null ? '<span class="muted">—</span>' : pc(x * 100, 1);
+  const vs = (x, b, warn) => x == null ? "—" : `<b class="${x > b * 1.2 ? (warn ? "down" : "up") : x < b ? "muted" : ""}">${p0(x)}</b> <span class="small muted">／全部 ${p0(b)}</span>`;
+  const base = sg.port_base, B = () => base ? base[(base.best || "h60") + (disc === 0.3 ? "_d3" : "")] : null;
   const hitRow = ([code, d]) => { const r = CBR[code] || {};
     return `<tr><td>${esc(d.slice(5).replace("-", "/"))}</td><td><span class="code">${esc(code)}</span> <b>${esc(r.name || "")}</b></td>
       <td class="small">${r.stock ? stockLink(r.stock, r.stock_name || r.stock) : "—"}</td><td class="num">${fp(r.price)}</td><td class="num">${fx(r.conv_value, 1)}</td>
       <td class="num">${r.premium == null ? "—" : fx(r.premium, 1) + "%"}</td><td class="num">${r.remain == null ? "—" : fx(r.remain, 0) + "%"}</td></tr>`; };
   const hitTable = l => `<div class="tw"><table><thead><tr><th>觸發</th><th>可轉債</th><th>股票</th><th class="num">CB 價</th><th class="num">轉換價值</th><th class="num">溢價率</th><th class="num">剩餘</th></tr></thead><tbody>${l.map(hitRow).join("")}</tbody></table></div>`;
   const card = s => {
-    const warn = s.kind === "警", a = s.all || {}, h = hits[s.key] || [];
+    const warn = s.kind === "警", a = s.all || {}, h = hits[s.key] || [], P = s.port;
+    const x = portOf(s, disc);
     const per = [["全部", a], [`前段（~${(sg.split || "").slice(0, 7)}）`, s.early || {}], ["後段", s.late || {}]];
-    const yrs = Object.entries(s.yearly || {});
+    const yrs = x ? Object.entries(x.yearly || {}) : [];
+    const ht = hd => { const y = portOf(s, disc, hd); return y ? `<tr${P.best === hd ? ' class="hl"' : ""}><th>持有 ${hd.slice(1)} 日${P.best === hd ? "（代表）" : ""}</th><td class="num">${P1(y.cagr)}</td><td class="num">${P1(y.mdd)}</td>
+      <td class="num">${P1(y.early)}／${P1(y.late)}</td><td class="num">${P1(y.mean)}</td><td class="num">${p0(y.win)}</td><td class="num">${y.payoff ?? "—"}</td><td class="num">${y.per_year}</td><td class="num">${p0(y.invested)}</td></tr>` : ""; };
     return `<section class="sgc ${SIG_VC[s.verdict] || "na"}" id="sg-${esc(s.key)}">
-      <div class="sgh"><h2>${esc(s.name)}</h2>${kd(s)}${vd(s)}<span class="small muted">近 ${days.length} 個交易日觸發 <b>${h.length}</b> 檔</span></div>
+      <div class="sgh"><h2>${esc(s.name)}</h2>${kd(s)}${vd(s)}${P ? `<span class="small">${esc(P.side)}</span>` : ""}<span class="small muted">近 ${days.length} 個交易日觸發 <b>${h.length}</b> 檔</span></div>
       <p class="rule"><b>規則</b>　${esc(s.rule)}</p>
       <p class="src"><b>他的說法</b>　${esc(s.source)}</p>
-      <div class="sgnum">
-        <div><span>之後 60 日 CB 平均</span><b class="${(a.cbx60 || 0) > 0.005 ? "up" : (a.cbx60 || 0) < -0.005 ? "down" : ""}">${p1(a.cb60)}</b><small>全部 CB 同期 ${p1(a.cbbase60)}</small></div>
-        <div><span>${warn ? "大賠（≤−10%）機率" : "大賺（≥+20%）機率"}</span><b>${p0(warn ? a.loss : a.big)}</b><small>全部 CB ${p0(warn ? a.lossbase : a.bigbase)}</small></div>
-        <div><span>歷史次數</span><b>${fi(a.n)}</b><small>${esc((rng[0] || "").slice(0, 4))}~${esc((rng[1] || "").slice(0, 4))}</small></div>
+      ${x ? `<div class="sgnum">
+        <div><span>年化報酬（持有 ${P.best.slice(1)} 日）</span><b class="${x.cagr > 0 ? "up" : "down"}">${p1(x.cagr)}</b><small>前段 ${p1(x.early)}／後段 ${p1(x.late)}</small></div>
+        <div><span>最大回落</span><b>${p1(x.mdd)}</b><small>資金從高點最多跌幾成</small></div>
+        <div><span>每筆平均</span><b class="${x.mean > 0 ? "up" : "down"}">${p1(x.mean)}</b><small>賺錢 ${p0(x.win)}・每年 ${x.per_year} 次</small></div>
       </div>
-      <div class="tw"><table class="mini"><thead><tr><th>期間</th><th class="num">次數</th><th class="num">CB 60 日超額</th><th class="num">大賺機率</th><th class="num">大賠機率</th><th class="num">股票 60 日超額</th></tr></thead><tbody>
-        ${per.map(([l, x]) => `<tr><th>${l}</th><td class="num">${fi(x.n)}</td><td class="num">${xs(x.cbx60)}</td><td class="num">${vs(x.big, x.bigbase, false)}</td><td class="num">${vs(x.loss, x.lossbase, true)}</td><td class="num">${xs(x.mean60)}</td></tr>`).join("")}
-      </tbody></table></div>
-      ${a.hz ? `<h4>持有幾天比較好？</h4><div class="tw"><table class="mini hz"><thead><tr><th></th>${Object.keys(a.hz).map(n => `<th class="num">${n} 天</th>`).join("")}</tr></thead><tbody>
-        <tr><th>股票比大盤</th>${Object.values(a.hz).map(v => `<td class="num">${xs(v[0])}${v[1] == null ? "" : `<br><span class="small muted">勝率 ${p0(v[1])}</span>`}</td>`).join("")}</tr>
-        <tr><th>CB 比全部 CB</th>${Object.values(a.hz).map(v => `<td class="num">${xs(v[2])}</td>`).join("")}</tr></tbody></table></div>
-        <p class="small muted">隔天收盤進場。參考：所有發 CB 的股票本身就常落後大盤（60 天平均約 −0.7%、勝率約 37~44%）。</p>` : ""}
+      <div class="tw"><table class="mini"><thead><tr><th>持有</th><th class="num">年化</th><th class="num">最大回落</th><th class="num">前段／後段</th><th class="num">每筆平均</th><th class="num">賺錢機率</th><th class="num">盈虧比</th><th class="num">每年次數</th><th class="num">資金在場</th></tr></thead>
+        <tbody>${ht("h20")}${ht("h60")}</tbody></table></div>` : '<p class="small muted">還沒有年化回測（每週六自動重算）。</p>'}
       ${s.note ? `<div class="snote"><b>分組回測補充</b>${esc(s.note)}</div>` : ""}
-      ${yrs.length ? `<div class="yrs" title="每年觸發後 60 日 CB 比全部 CB 多（紅）或少（綠）">${yrs.map(([y, v]) => {
-        const x = v.cbx60, al = Math.min(1, Math.abs(x || 0) / 0.08);
-        return `<div style="--a:${al.toFixed(2)}" class="${x > 0 ? "p" : "n"}"><span>${y.slice(2)}</span><b>${p1(x)}</b><small>${v.n} 次</small></div>`; }).join("")}</div>` : ""}
+      ${yrs.length ? `<div class="yrs" title="資金曲線每年報酬（紅賺綠賠）">${yrs.map(([y, v]) => {
+        const al = Math.min(1, Math.abs(v || 0) / 0.15);
+        return `<div style="--a:${al.toFixed(2)}" class="${v > 0 ? "p" : "n"}"><span>${y.slice(2)}</span><b>${p1(v)}</b></div>`; }).join("")}</div>` : ""}
       ${h.length ? `<h4>近 ${days.length} 個交易日符合</h4>${hitTable(h)}` : `<p class="small muted">近 ${days.length} 個交易日沒有可轉債符合。</p>`}
-      ${(s.examples || []).length ? `<details class="adv"><summary>歷史最近 ${s.examples.length} 次</summary><div class="tw"><table class="mini"><thead><tr><th>日期</th><th>可轉債</th><th class="num">CB 60 日</th><th class="num">超額</th></tr></thead><tbody>
-        ${s.examples.slice().reverse().map(e => `<tr><td>${esc(e.date)}</td><td><span class="code">${esc(e.code)}</span> ${esc(e.name || "")}</td><td class="num">${e.cb60 == null ? '<span class="muted">未滿 60 日</span>' : pc(e.cb60 * 100, 1)}</td><td class="num">${e.cbx60 == null ? "—" : xs(e.cbx60)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
+      <details class="adv"><summary>補充：訊號本身和全部 CB 比（舊算法）${s.sig_verdict ? `：${esc(s.sig_verdict)}` : ""}</summary>
+      <div class="tw"><table class="mini"><thead><tr><th>期間</th><th class="num">次數</th><th class="num">CB 60 日超額</th><th class="num">大賺機率</th><th class="num">大賠機率</th><th class="num">股票 60 日超額</th></tr></thead><tbody>
+        ${per.map(([l, z]) => `<tr><th>${l}</th><td class="num">${fi(z.n)}</td><td class="num">${xs(z.cbx60)}</td><td class="num">${vs(z.big, z.bigbase, false)}</td><td class="num">${vs(z.loss, z.lossbase, true)}</td><td class="num">${xs(z.mean60)}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${(s.examples || []).length ? `<div class="tw"><table class="mini"><thead><tr><th>最近幾次</th><th>可轉債</th><th class="num">CB 60 日</th><th class="num">超額</th></tr></thead><tbody>
+        ${s.examples.slice().reverse().map(e => `<tr><td>${esc(e.date)}</td><td><span class="code">${esc(e.code)}</span> ${esc(e.name || "")}</td><td class="num">${e.cb60 == null ? '<span class="muted">未滿 60 日</span>' : pc(e.cb60 * 100, 1)}</td><td class="num">${e.cbx60 == null ? "—" : xs(e.cbx60)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      <p class="small muted">超額＝這檔 CB 之後 60 個交易日漲跌 − 同一天全部 CB 平均漲跌；只看訊號本身有沒有選 CB 的能力，沒有考慮資金怎麼分配。</p></details>
     </section>`;
   };
-  const pass = list.filter(s => s.verdict === "通過");
+  const sumRows = () => order().map(s => { const x = portOf(s, disc); return `<tr data-k="${esc(s.key)}"><td><a href="#/cbsig/${esc(s.key)}"><b>${esc(s.name)}</b></a><br><span class="small muted">${esc(s.port?.side || "")}・持有 ${esc((s.port?.best || "h60").slice(1))} 日</span></td><td>${kd(s)}</td><td>${vd(s)}</td>
+        <td class="num">${x ? P1(x.cagr) : "—"}</td><td class="num">${x ? P1(x.mdd) : "—"}</td><td class="num">${x ? `${P1(x.early)}／${P1(x.late)}` : "—"}</td>
+        <td class="num">${x ? `${P1(x.mean)}<br><span class="small muted">賺錢 ${p0(x.win)}</span>` : "—"}</td><td class="num">${x ? x.per_year : "—"}</td>
+        <td class="num">${(hits[s.key] || []).length ? `<b>${hits[s.key].length}</b>` : '<span class="muted">0</span>'}</td></tr>`; }).join("");
+  const baseRow = () => { const b = B(); return b ? `<tr class="base"><td><b>對照：每月隨機買 CB（≤120 元）</b></td><td></td><td></td><td class="num">${P1(b.cagr)}</td><td class="num">${P1(b.mdd)}</td><td class="num">${P1(b.early)}／${P1(b.late)}</td><td class="num">${P1(b.mean)}<br><span class="small muted">賺錢 ${p0(b.win)}</span></td><td class="num">${b.per_year}</td><td></td></tr>` : ""; };
+  const pass = order().filter(s => SIG_OK(s.verdict));
   app.innerHTML = `<h1>CB 策略</h1>
-    <p class="sub">把鄭詩翰在 FB 分享過的 ${list.length} 個可轉債規則寫成程式，每天收盤後標出符合的 CB（可轉債頁名稱下方的小標籤），
-      並用 ${esc(rng[0] || "")} ~ ${esc(rng[1] || "")} 的歷史資料回測「訊號出現後 60 個交易日，這檔 CB 有沒有比全部 CB 平均漲得多」。資料日 ${esc(sg.date)}。</p>
-    <div class="notice"><b>怎麼看</b>：他買的是 CB／CBAS，所以主要看 CB 本身。CB 報酬很偏（少數大賺拉高平均），不看勝率，看兩件事：
-      ① 60 日平均有沒有比全部 CB 高（超額 &gt; 0）；② 大賺（60 日 ≥ +20%）的機率是不是全部 CB 的 1.2 倍以上。
-      2022/7 前後兩段<b>都</b>成立、且各有 30 次以上才算「通過」；警訊反過來看大賠（≤ −10%）。
-      ★ 紅標＝回測通過的做多訊號，灰標＝他有講但回測沒驗證到優勢，⚠ 黃標＝警訊。回測每週六用最新的長期資料庫自動重算${sg.stats_updated ? `（上次 ${esc(sg.stats_updated)}）` : ""}。</div>
-    <div class="tw"><table class="sgsum"><thead><tr><th>訊號</th><th>類型</th><th>回測</th><th class="num">次數</th><th class="num">CB 60 日超額<br><span class="small muted">前段／後段</span></th><th class="num">大賺機率<br><span class="small muted">訊號／全部 CB</span></th><th class="num">近 ${days.length} 日</th></tr></thead><tbody>
-      ${list.map(s => { const a = s.all || {}; return `<tr data-k="${esc(s.key)}"><td><a href="#/cbsig/${esc(s.key)}"><b>${esc(s.name)}</b></a></td><td>${kd(s)}</td><td>${vd(s)}</td><td class="num">${fi(a.n)}</td>
-        <td class="num">${xs(s.early?.cbx60)}／${xs(s.late?.cbx60)}</td><td class="num">${p0(a.big)}／${p0(a.bigbase)}</td><td class="num">${(hits[s.key] || []).length ? `<b>${hits[s.key].length}</b>` : '<span class="muted">0</span>'}</td></tr>`; }).join("")}
-    </tbody></table></div>
-    ${pass.length ? `<h2>今天可以留意</h2><p class="small muted">回測通過的訊號，近 ${days.length} 個交易日符合的 CB。這只代表「歷史上平均比較好」，不是買進建議；仍要看公司基本面與 CB 條件。</p>
+    <p class="sub">把鄭詩翰在 FB 分享過的 ${sg.signals.length} 個可轉債規則寫成程式，每天收盤後標出符合的 CB（可轉債頁名稱下方的小標籤），
+      並用 ${esc(rng[0] || "")} ~ ${esc(rng[1] || "")} 的歷史資料<b>照訊號實際買賣</b>，算資金曲線的年化報酬（和回測總表同一套算法）。資料日 ${esc(sg.date)}。</p>
+    <div class="notice"><b>怎麼看</b>：資金分 10 份，訊號隔天收盤進場、持有 20 或 60 個交易日（取年化較好的當代表）；做多訊號買 CB，警訊照他的做法放空標的股票。
+      已扣手續費、證交稅（CB 實際免稅，偏保守）與每邊滑價 0.5%；CB 中途被贖回、到期就用最後價格出場。
+      <b>成立</b>＝年化 ≥ 5% 且前段（~2022/6）、後段都賺錢；<b>部分</b>＝年化為正但不穩；<b>不成立</b>＝年化為負。
+      對照「每月隨機買 CB」年化約 ${B() ? p1(B().cagr) : "—"}，可見 CB 不挑的話扣完成本是虧的。CB 的年化普遍比股票策略低，但最大回落也小很多。
+      ★ 紅標＝成立的做多訊號，虛線灰標＝不成立或不穩，⚠ 黃標＝警訊。每週六自動重算${sg.port_updated ? `（上次 ${esc(sg.port_updated)}）` : ""}。</div>
+    <div class="sigbar"><span class="lbl">手續費</span><span class="chips" id="cbf"></span></div>
+    <div class="tw"><table class="sgsum"><thead><tr><th>訊號</th><th>類型</th><th>判定</th><th class="num">年化</th><th class="num">最大回落</th><th class="num">前段／後段</th><th class="num">每筆平均</th><th class="num">每年次數</th><th class="num">近 ${days.length} 日</th></tr></thead>
+      <tbody id="cbsum">${baseRow()}${sumRows()}</tbody></table></div>
+    ${pass.length ? `<h2>今天可以留意</h2><p class="small muted">判定成立的訊號，近 ${days.length} 個交易日符合的 CB。這只代表「歷史上照做有賺」，不是買進建議；仍要看公司基本面與 CB 條件。</p>
       ${pass.map(s => (hits[s.key] || []).length ? `<h3 class="sgt">${esc(s.name)}</h3>${hitTable(hits[s.key])}` : `<p class="small muted">${esc(s.name)}：近 ${days.length} 日沒有符合。</p>`).join("")}` : ""}
     <h2>每個訊號的回測</h2>
-    <div class="sgcs">${list.map(card).join("")}</div>
-    <p class="small muted">進場用訊號隔天收盤價；超額＝這檔 CB 之後 60 個交易日漲跌 − 同一天全部 CB 平均漲跌。同一檔同一訊號 20 個交易日內只算一次。
-      股票超額＝標的股還原報酬 − 全市場等權報酬（股票資料目前 2018/7 起，長期資料庫補齊後會自動拉長）。訊號規則由他公開貼文整理，可能與他實際操作不同。所有數字僅供參考。</p>`;
-  app.querySelectorAll(".sgsum tbody tr").forEach(tr => tr.onclick = e => { if (e.target.closest("a")) return; location.hash = `#/cbsig/${tr.dataset.k}`; });
+    <div class="sgcs" id="cbcards">${order().map(card).join("")}</div>
+    <p class="small muted">訊號規則由他公開貼文整理，可能與他實際操作不同。年化回測程式：research/cb_annual.py。所有數字僅供參考，不構成投資建議。</p>`;
+  const bind = () => app.querySelectorAll(".sgsum tbody tr[data-k]").forEach(tr => tr.onclick = e => { if (e.target.closest("a")) return; location.hash = `#/cbsig/${tr.dataset.k}`; });
+  bind();
+  chips(document.getElementById("cbf"), [["1", "原價"], ["0.3", "3 折"]], "0.3", v => {
+    disc = +v; document.getElementById("cbsum").innerHTML = baseRow() + sumRows(); document.getElementById("cbcards").innerHTML = order().map(card).join(""); bind(); });
   if (key) { const el = document.getElementById(`sg-${key}`); if (el) { el.classList.add("hl"); setTimeout(() => el.scrollIntoView({block: "start"}), 30); } }
 };
 
@@ -1236,16 +1252,52 @@ const nextBox = js => {
     ${p ? `<br>下一批：${esc(p.ym)} 營收（已公布 ${fi(p.reported)}／上月 ${fi(p.reported_prev)} 家），預計 <b>${esc(p.entry_est || "—")}</b> 收盤進場。` : ""}
     <br><span class="small muted">設定好通知後，進場前一晚、進場日早上、停損觸發時會推播到手機。</span></div>`;
 };
+// 目前持有：營收主力（模擬）＋短線事件，一張表看方向、策略、預計出場
+const STRAT_C = {"營收主力": "s-rev", "除權息前10天買": "s-div", "除權息前一天買": "s-div", "第二次處置前放空": "s-pun", "全額交割放空": "s-full", "打入全額交割放空": "s-full"};
+const STRAT_RULE = {"營收主力": "到期收盤賣；收盤虧 15% 隔天開盤停損", "除權息前10天買": "同時放空等值台指期避險", "除權息前一天買": "同時放空等值台指期避險",
+  "第二次處置前放空": "收盤虧 15% 隔天開盤回補", "全額交割放空": "借券賣出；收盤虧 15% 隔天開盤回補", "打入全額交割放空": "借券賣出；收盤虧 15% 隔天開盤回補"};
+const holdBox = js => {
+  const R = js.rule || {}, slots = R.slots || 25;
+  const main = (js.holdings || []).map(h => ({...h, exit: h.exit_est, exit_at: "收盤", entry_at: "收盤", sim: true}));
+  const ev = ((js.book || {}).open || []).map(p => ({...p, side: p.side || "long"}));
+  const rows = [...ev, ...main].sort((a, b) => (a.exit || "9") < (b.exit || "9") ? -1 : 1);
+  const nL = rows.filter(r => r.side !== "short").length, nS = rows.filter(r => r.side === "short").length;
+  const hedge = rows.filter(r => r.hedge).length;
+  const pill = s => s === "short" ? '<span class="dir s">空</span>' : '<span class="dir l">多</span>';
+  const bar = r => { const t = r.total_days || 0, h = Math.min(r.held_days || 0, t);
+    return t ? `<div class="hbar" title="已持有 ${h} / ${t} 個交易日"><i style="width:${(h / t * 100).toFixed(0)}%"></i></div>` : ""; };
+  const tr = r => `<tr class="${r.side === "short" ? "sh" : ""}">
+      <td>${pill(r.side)}</td>
+      <td><span class="stg ${STRAT_C[r.strat] || ""}">${esc(r.strat || "—")}</span>${r.sim ? '<br><span class="small muted">模擬</span>' : ""}</td>
+      <td>${stockLink(r.code, r.name)}<br><span class="small muted">${esc(r.code)}</span></td>
+      <td><span class="small">${esc(r.entry)} ${esc(r.entry_at || "")}</span>${r.entry_close ? `<br><span class="small muted">@ ${fp(r.entry_close)}</span>` : ""}</td>
+      <td class="hold">${bar(r)}<span class="small">${r.sell_next || r.stopped ? '<b class="down">停損：下個交易日開盤出場</b>' : r.left_days == null ? "" :
+        r.left_days <= 0 ? '<b class="warn">今天出場</b>' : `已 ${r.held_days ?? "—"} 天・<b>還剩 ${r.left_days} 個交易日</b>`}</span></td>
+      <td><b>${esc(r.exit || "—")}</b> <span class="small">${esc(r.exit_at || "")}${r.side === "short" ? "回補" : "賣出"}</span><br><span class="small muted">${esc(STRAT_RULE[r.strat] || "")}</span></td>
+      <td class="num">${r.stop_px == null ? '<span class="muted">—</span>' : `<span class="small">${fp(r.stop_px)}</span>`}</td>
+      <td class="num">${r.ret == null ? '<span class="muted">—</span>' : pc(r.ret * 100, 1)}</td></tr>`;
+  return `<h2>目前持有</h2>
+    <div class="hsum">
+      <div><span class="dir l">多</span><b>${nL}</b> 檔<small>資金約 ${Math.round(nL / slots * 100)}%</small></div>
+      <div><span class="dir s">空</span><b>${nS}</b> 檔<small>資金約 ${Math.round(nS / slots * 100)}%</small></div>
+      ${hedge ? `<div><span class="dir s">避</span><b>${hedge}</b> 筆<small>台指期空單避險</small></div>` : ""}
+      <div><span class="dir n">空位</span><b>${Math.max(0, slots - rows.length)}</b> 份<small>每份總資金 ${Math.round(100 / slots)}%</small></div>
+    </div>
+    ${rows.length ? `<div class="tw"><table class="htab"><thead><tr><th>方向</th><th>策略</th><th>股票</th><th>進場</th><th>持有進度</th><th>預計出場</th><th class="num">停損價</th><th class="num">報酬</th></tr></thead>
+      <tbody>${rows.map(tr).join("")}</tbody></table></div>` : `<p class="small muted">目前沒有持股。</p>`}
+    <p class="small muted">依「預計出場日」排序，最先要賣（回補）的在最上面。紅色「多」＝買進、綠色「空」＝放空（報酬已換算成放空的賺賠）。營收主力的出場日用交易日推算，遇到臨時休市會順延。
+      「模擬」＝照規則從 ${esc(js.sim_start || "—")} 開始買的結果。</p>`;
+};
 const bookBox = js => {
   const b = js.book; if (!b) return "";
-  const rows = [...(b.open || []).map(p => ({...p, st: p.stopped ? "停損中" : "持有中"})), ...(b.planned || []).map(p => ({...p, st: "預定"}))];
-  const sd = s => s === "short" ? '<b class="down">放空</b>' : '<b class="up">買進</b>';
+  const rows = (b.planned || []).map(p => ({...p, st: "預定"}));     // 持有中的已併到「目前持有」
+  const sd = s => s === "short" ? '<span class="dir s">空</span>' : '<span class="dir l">多</span>';
   const body = rows.length ? `<div class="tw"><table><thead><tr><th>狀態</th><th>策略</th><th>股票</th><th>方向</th><th>進場</th><th>出場</th><th class="num">進場價</th><th>說明</th></tr></thead><tbody>${
     rows.sort((a, b) => a.entry < b.entry ? -1 : 1).map(p => `<tr><td>${esc(p.st)}</td><td class="small">${esc(p.strat)}</td><td>${stockLink(p.code, p.name)}</td><td>${sd(p.side)}</td>
       <td>${esc(p.entry)} ${esc(p.entry_at)}</td><td>${esc(p.exit)} ${esc(p.exit_at)}</td><td class="num">${p.entry_close == null ? "—" : fp(p.entry_close)}</td>
       <td class="small">${p.yield ? `殖利率 ${(p.yield * 100).toFixed(1)}%、${esc(p.ex)} 除權息，放空等值台指期避險` : p.eff ? `${esc(p.eff)} 生效，借券賣出` : p.punish ? `處置 ${esc(p.punish)}` : ""}</td></tr>`).join("")}</tbody></table></div>`
-    : `<p class="small muted">目前沒有預定或持有中的短線事件。</p>`;
-  return `<h2>短線事件（除權息、第二次處置、全額交割）</h2>
+    : `<p class="small muted">目前沒有預定的短線事件。</p>`;
+  return `<h2>即將進場的短線事件（除權息、第二次處置、全額交割）</h2>
     <p class="small muted">每筆總資金 4%，份數不夠時優先於營收主力；收盤虧損達 15% 隔天開盤停損。除權息兩種策略都要同時放空等值台指期。LINE 會在前一晚 22:00 後、當天早上 08:00 後通知。</p>${body}`;
 };
 const trackBox = js => {
@@ -1283,24 +1335,15 @@ P.picks = async () => {
       停損空出的份數<b>等下個月</b>，不追買名單後面的（回測顯示追買會變差）。只看 20 日均成交 ≥ 1 億的普通股，排除營建、金融。
       回測 2013~2026（3 折手續費、每邊滑價 0.3%）：全部策略一起年化約 <b>+39%</b>、最大回落約 <b>−25%</b>（只做營收主力約 +30%）。
       這是歷史統計、而且是從多種挑法裡選出來的，不構成投資建議。<a href="#/bt">看全部回測結果 →</a></div>
+    ${holdBox(js)}
     ${nextBox(js)}
     ${bookBox(js)}
     ${trackBox(js)}
-    <h2>目前持股（模擬）</h2>
-    <p class="small muted">從 ${esc(js.sim_start || "—")} 開始照規則買的結果：持有 ${js.holdings.length} 檔、空 ${js.free} 份；平均報酬 ${rr(sumH)}（未扣成本）。
-      因為每檔都持有 60 個交易日，同一批常一起進出，所以大約每 3 個月換一批。</p>
-    <div id="ph"></div>
     ${months.map((m, i) => `<h2>${esc(m.ym)} 營收　<span class="small muted">${status(m)}｜符合 ${fi(m.n_signal)} 家，過濾後 ${m.rows.length} 家${m.bought.length ? `，模擬買進 ${m.bought.length} 檔（★）` : ""}</span></h2>
       <div id="pm${i}"></div>`).join("")}
     <h2>近一年已賣出（模擬）</h2><div id="pc"></div>
     <p class="small muted">「停損價」換算成現在的股價（已還原除權息），收盤 ≤ 停損價就隔天開盤賣。「距一年高點」＝進場前一天收盤 ÷ 近 250 個交易日最高（還原權息）；100% 代表正在創一年新高，並列時順序不分先後。報酬＝進場收盤到最新收盤（還原權息、未扣成本）。
       還沒到進場日的月份，排序用最新一天收盤。規則與回測：research/robust_check.py、pipeline/picks.py。</p>`;
-  table(document.getElementById("ph"), [
-    {k: "code", t: "代號"}, {k: "name", t: "名稱", f: r => stockLink(r.code, r.name)}, {k: "ym", t: "營收月"},
-    {k: "entry", t: "進場日"}, {k: "held_days", t: "已持有", n: 1, f: r => `${r.held_days} 日`},
-    {k: "left_days", t: "剩餘", n: 1, f: r => r.sell_next ? '<b class="down">停損：下個交易日收盤賣</b>' : `${r.left_days} 日`},
-    {k: "close", t: "收盤", n: 1, f: r => fp(r.close)}, {k: "stop_px", t: "停損價", n: 1, f: r => r.stop_px == null ? "—" : `<span class="small">${fp(r.stop_px)}</span>`},
-    {k: "ret", t: "報酬", n: 1, f: r => rr(r.ret)}], js.holdings, {sort: ["entry", -1], empty: "目前沒有持股"});
   months.forEach((m, i) => table(document.getElementById(`pm${i}`), [
     {k: "rank", t: "名次", n: 1, f: r => `${r.bought ? "★ " : ""}${r.rank}`}, {k: "code", t: "代號"},
     {k: "name", t: "名稱", f: r => `${mk(r.market)} ${stockLink(r.code, r.name)}`}, {k: "ind", t: "產業", f: r => `<span class="small">${esc(r.ind || "—")}</span>`},
@@ -1847,8 +1890,87 @@ async function mkDetail(js, id) {
   draw();
 }
 
+// ---------------- 大盤下殺與反彈（pipeline/rebound.py → rebound.json） ----------------
+P.rebound = async () => {
+  setTitle("大盤反彈");
+  const js = await load("rebound.json");
+  if (!js) { app.innerHTML = `<h1>大盤下殺：什麼時候反彈</h1>${emptyBox("資料還沒產生（每晚長期資料庫工作會更新）")}`; return; }
+  const n = js.now, S = Object.fromEntries(js.signals.map(s => [s.key, s])), B = js.base_ev;
+  const u = x => x == null ? '<span class="muted">—</span>' : `<b class="${x >= 0.7 ? "up" : x < 0.55 ? "muted" : ""}">${Math.round(x * 100)}%</b>`;
+  const r = x => x == null ? '<span class="muted">—</span>' : pc(x * 100, 1);
+  const PN = Object.fromEntries(js.panic.map(p => [p.key, p]));
+  const pval = {r20: () => r(n.r20), bias60: () => r(n.bias60), rsi: () => n.rsi == null ? "—" : n.rsi.toFixed(0), above20: () => n.above20 == null ? "—" : Math.round(n.above20 * 100) + "%",
+    ld: () => n.ldn == null ? "—" : `${fi(n.ldn)} 家`, fin20: () => r(n.fin20), vix: () => n.vix == null ? "—" : n.vix.toFixed(1)};
+  const stg = js.stages, cur = stg.find(s => s.key === n.stage);
+  const act = js.signals.filter(s => s.active);
+  // 圖：近兩年收盤＋距一年高點
+  const C = js.chart, W = 900, H1 = 190, H2 = 90, pad = 36;
+  const xs = i => pad + i / (C.length - 1) * (W - pad - 8);
+  const cl = C.map(c => c[1]), lo = Math.min(...cl), hi = Math.max(...cl);
+  const y1 = v => 8 + (1 - (v - lo) / (hi - lo)) * (H1 - 16);
+  const ddMin = Math.min(-0.35, ...C.map(c => c[2]));
+  const y2 = v => H1 + 14 + (v / ddMin) * (H2 - 10);
+  const line = C.map((c, i) => `${i ? "L" : "M"}${xs(i).toFixed(1)},${y1(c[1]).toFixed(1)}`).join("");
+  const area = `M${xs(0)},${y2(0)}` + C.map((c, i) => `L${xs(i).toFixed(1)},${y2(c[2]).toFixed(1)}`).join("") + `L${xs(C.length - 1)},${y2(0)}Z`;
+  const yrs = C.map((c, i) => [c[0], i]).filter(([d], i) => i && d.slice(5, 7) === "01" && C[i - 1][0].slice(5, 7) === "12");
+  const grid = [-0.1, -0.15, -0.2, -0.3].filter(g => g >= ddMin).map(g => `<line x1="${pad}" x2="${W - 8}" y1="${y2(g)}" y2="${y2(g)}" class="g"/><text x="${pad - 4}" y="${y2(g) + 4}" class="t">${Math.round(g * 100)}%</text>`).join("");
+  const svg = `<svg viewBox="0 0 ${W} ${H1 + H2 + 24}" id="rbchart" role="img" aria-label="近兩年加權指數與距一年高點">
+    ${yrs.map(([d, i]) => `<line x1="${xs(i)}" x2="${xs(i)}" y1="4" y2="${H1 + H2 + 10}" class="g"/><text x="${xs(i) + 3}" y="${H1 + H2 + 22}" class="t">${d.slice(0, 4)}</text>`).join("")}
+    <text x="${pad - 4}" y="${y1(hi) + 4}" class="t">${fi(hi)}</text><text x="${pad - 4}" y="${y1(lo) + 4}" class="t">${fi(lo)}</text>
+    <path d="${line}" class="px"/>${grid}<path d="${area}" class="dd"/>
+    <text x="${pad + 4}" y="${H1 + 12}" class="t2">距一年高點</text></svg>`;
+  const ladder = stg.map(s => `<div class="rl ${s.key === n.stage ? "on" : ""} ${s.key}"><b>${esc(s.name)}</b><span>${s.key === "s0" ? "跌不到 5%" : s.key === "s5" ? "跌超過 30%" : `跌 ${Math.round(-s.hi * 100)}~${Math.round(-s.lo * 100)}%`}</span>
+      <small>60 日後漲 ${s.up60 == null ? "—" : Math.round(s.up60 * 100) + "%"}</small></div>`).join("");
+  const sigRow = s => `<tr class="${s.active ? "hl" : ""}"><td><b>${esc(s.name)}</b>${s.desc ? `<br><span class="small muted">${esc(s.desc)}</span>` : ""}</td><td class="num">${s.n}</td>
+      <td class="num">${u(s.up20)}<br><span class="small">${r(s.mean20)}</span></td><td class="num">${u(s.up60)}<br><span class="small">${r(s.mean60)}</span></td>
+      <td class="num">${r(s.low60_med)}<br><span class="small muted">最差一成 ${r(s.low60_p10)}</span></td>
+      <td class="small">${s.active ? `<b class="up">近 20 日有</b><br>` : ""}${esc((s.recent || []).slice(0, 3).join("、"))}</td></tr>`;
+  const sorted = js.signals.slice().sort((a, b) => (b.up20 ?? 0) + (b.up60 ?? 0) - (a.up20 ?? 0) - (a.up60 ?? 0));
+  const best = sorted.filter(s => s.n >= 10).slice(0, 3);
+  app.innerHTML = `<h1>大盤下殺：什麼時候反彈</h1>
+    <p class="sub">用加權指數 ${esc(js.range[0].slice(0, 4))}~${esc(js.range[1].slice(0, 4))}（全市場寬度、跌停、融資從 2004 起），統計「跌到這種程度之後」加權指數的表現。資料日 ${esc(n.date)}。</p>
+    <div class="tcard rbnow">
+      <div class="rbhead"><div><span class="small muted">加權指數</span><b class="big">${fi(n.close)}</b><span class="small">距一年高點 ${fi(n.hi250)}：<b class="down">${r(n.dd)}</b></span></div>
+        <div><span class="small muted">目前階段</span><b class="big">${esc(cur.name)}</b><span class="small">恐慌訊號亮 <b>${n.npanic}</b> / 7 個</span></div></div>
+      <div class="rladder">${ladder}</div>
+      <div class="rpanic">${js.panic.map((p, i) => { const on = n.panic[i].on; return `<div class="${on ? "on" : ""}" title="${esc(p.desc)}｜歷史上亮燈後 20 日漲的機率 ${p.up20 == null ? "—" : Math.round(p.up20 * 100) + "%"}"><span>${on ? "●" : "○"} ${esc(p.name)}</span><b>${pval[p.key]()}</b></div>`; }).join("")}</div>
+      ${act.length ? `<p class="small"><b>近 20 個交易日出現過的反彈訊號：</b>${act.map(s => `${esc(s.name)}（歷史 20 日後漲 ${s.up20 == null ? "—" : Math.round(s.up20 * 100) + "%"}）`).join("、")}</p>` : `<p class="small muted">近 20 個交易日沒有出現反彈訊號。</p>`}
+    </div>
+    <div class="notice"><b>結論</b>
+      <ul>
+        <li><b>只看跌幅不夠</b>：第一次跌到距一年高點 −15%／−20% 後，20 日後上漲機率 ${u(S.dd15?.up20)}／${u(S.dd20?.up20)}，比平常（${u(B.up20)}）好一些，但進場後中位數還會再跌 ${r(S.dd15?.low60_med)}。2000、2008、2022 這種慢慢跌的空頭，跌到 −20% 之後還會再跌 10~50%。</li>
+        <li><b>急殺＋恐慌才是高機率反彈</b>：${best.map(s => `「${esc(s.name)}」${s.n} 次、20 日後漲 ${u(s.up20)}、60 日後漲 ${u(s.up60)}`).join("；")}。</li>
+        <li><b>等轉強再買，再跌比較少</b>：「RSI 由 ≤25 回到 ≥35」「恐慌後首次收紅站上 5 日線」上漲機率差不多，但進場後中位數只再跌 ${r(S.rsiback?.low60_med)}／${r(S.p3up?.low60_med)}。</li>
+        <li><b>慢跌空頭的特徵</b>：底部時恐慌訊號很少亮（2022、2018、2011 底部只亮 0~2 個），而急殺型（2008、2015、2020、2025/4）底部亮 6~7 個。恐慌訊號少、跌很久，就不要急著抄底。</li>
+      </ul>
+      <span class="small muted">統計是「事件」：條件第一次出現算一次，之後 20 個交易日內再出現不重算；次數不多（十幾到幾十次），請當參考。不構成投資建議。</span></div>
+    <h2>近兩年走勢</h2><div class="tw rbc">${svg}</div>
+    <h2>反彈訊號排行</h2>
+    <p class="small muted">每個訊號出現後，加權指數 20／60 個交易日後漲的機率與平均；「進場後再跌」＝訊號那天收盤買進後，60 日內最低點比買價再低多少（中位數，最差的一成）。黃底＝近 20 個交易日出現過。點欄位標題可以排序。</p>
+    <div class="tw"><table class="rbt"><thead><tr><th>訊號</th><th class="num">次數</th><th class="num">20 日後漲<br><span class="small muted">機率／平均</span></th><th class="num">60 日後漲<br><span class="small muted">機率／平均</span></th><th class="num">進場後再跌<br><span class="small muted">中位數</span></th><th>最近出現</th></tr></thead>
+      <tbody><tr class="base"><td><b>對照：任何一天買</b><br><span class="small muted">每 20 個交易日取一天</span></td><td class="num">${B.n}</td><td class="num">${u(B.up20)}<br><span class="small">${r(B.mean20)}</span></td><td class="num">${u(B.up60)}<br><span class="small">${r(B.mean60)}</span></td><td class="num">${r(B.low60_med)}<br><span class="small muted">最差一成 ${r(B.low60_p10)}</span></td><td></td></tr>
+      ${sorted.map(sigRow).join("")}</tbody></table></div>
+    <h2>各階段（以天數計）</h2>
+    <p class="small muted">每天依「距一年高點跌幾 %」分階段，看那些天之後的表現。連續很多天都在同一階段，所以天數多、但獨立的下跌段落（相隔一個月以上算不同段）沒那麼多。</p>
+    <div class="tw"><table><thead><tr><th>階段</th><th class="num">天數</th><th class="num">段落</th><th class="num">5 日後漲</th><th class="num">20 日後漲</th><th class="num">60 日後漲</th><th class="num">60 日平均／中位數</th><th class="num">之後再跌<br><span class="small muted">中位數／最差一成</span></th></tr></thead><tbody>
+      ${stg.map(s => `<tr class="${s.key === n.stage ? "hl" : ""}"><td><b>${esc(s.name)}</b></td><td class="num">${fi(s.days)}</td><td class="num">${s.episodes}</td><td class="num">${u(s.up5)}</td><td class="num">${u(s.up20)}</td><td class="num">${u(s.up60)}</td>
+        <td class="num">${r(s.mean60)}／${r(s.med60)}</td><td class="num">${r(s.low60_med)}／${r(s.low60_p10)}</td></tr>`).join("")}</tbody></table></div>
+    <h2>跌 10% 以上時，恐慌訊號亮幾個</h2>
+    <div class="tw"><table><thead><tr><th>恐慌訊號</th><th class="num">天數</th><th class="num">20 日後漲／平均</th><th class="num">60 日後漲／平均</th><th class="num">之後再跌（中位數）</th></tr></thead><tbody>
+      ${js.combo.map(c => `<tr><td>${esc(c.label)}</td><td class="num">${fi(c.days)}</td><td class="num">${u(c.up20)} ${r(c.mean20)}</td><td class="num">${u(c.up60)} ${r(c.mean60)}</td><td class="num">${r(c.low60_med)}</td></tr>`).join("")}</tbody></table></div>
+    <h2>歷次大跌（距一年高點跌 15% 以上）</h2>
+    <p class="small muted">「跌到 −15% 時買」＝第一次跌到距高點 −15% 那天收盤買，之後還會再跌多少、60 個交易日後漲跌。回到高點 5% 以內才算結束。</p>
+    <div class="tw"><table><thead><tr><th>高點</th><th>底部</th><th class="num">最大跌幅</th><th class="num">跌幾天</th><th>回到高點附近</th><th class="num">跌到 −15% 時買<br><span class="small muted">之後再跌／60 日後</span></th><th class="num">跌到 −20% 時買<br><span class="small muted">之後再跌／60 日後</span></th><th>底部亮的恐慌訊號</th></tr></thead><tbody>
+      ${js.episodes.map(e => `<tr><td>${esc(e.peak)}<br><span class="small muted">${fi(e.peak_px)}</span></td><td>${esc(e.bottom)}<br><span class="small muted">${fi(e.bottom_px)}</span></td>
+        <td class="num"><b class="down">${r(e.depth)}</b></td><td class="num">${e.days_down}</td><td>${e.recover ? `${esc(e.recover)}<br><span class="small muted">底部後 ${e.days_up} 日</span>` : '<span class="muted">還沒</span>'}</td>
+        ${["at15", "at20"].map(k => `<td class="num">${e[k] ? `${r(e[k].more)}／${r(e[k].r60)}` : '<span class="muted">—</span>'}</td>`).join("")}
+        <td class="small">${e.panic_bottom.length} 個：${esc(e.panic_bottom.map(k => PN[k]?.name || k).join("、"))}</td></tr>`).join("")}</tbody></table></div>
+    <p class="small muted">恐慌訊號（7 個）：${js.panic.map(p => `${esc(p.name)}（${esc(p.desc)}${p.since && p.since > "2000" ? `，${esc(p.since.slice(0, 4))} 起` : ""}）`).join("；")}。
+      跌停 2015/6 以前用 7%。VIX 是美國的恐慌指數。程式：pipeline/rebound.py，每晚更新。</p>`;
+};
+
 // ---------------- router ----------------
-const routes = {"": P.home, daily: P.daily, nextday: P.nextday, stats: P.stats, commentary: P.commentary,
+const routes = {"": P.home, rebound: P.rebound, daily: P.daily, nextday: P.nextday, stats: P.stats, commentary: P.commentary,
   att: P.att, fin: P.fin, rev: P.rev, treasury: P.treasury, events: P.events, borrow: P.borrow, cb: P.cb, cbsig: P.cbsig, cbipo: P.cbipo, private: P.private, disposal: P.disposal, etf: P.etf, stock: P.stock, mkt: P.mkt, picks: P.picks, bt: P.bt};
 async function route() {
   const [path] = location.hash.replace(/^#\/?/, "").split("?");

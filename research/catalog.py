@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "site" / "data" / "bt_results.json"
-UPDATED = "2026-11-03"
+UPDATED = "2026-12-05"
 
 NOTE = ("年化＝資金曲線每年平均報酬，最大回落＝資金從高點最多跌幾成，都已扣手續費、證交稅與每邊滑價（股票 0.3%、CB 0.5%，有註明的除外）。"
         "前段／後段＝分兩段各自算年化，兩段都要好才算可信。對照：加權指數 2013~2026 年化 +13.5%、最大回落 −32%（不含股息，約少算每年 3~4%）。"
@@ -69,15 +69,6 @@ ROWS = [
      10.0, -70.9, 3.2, 16.6, "2005~2026", "持有 20 日 +1%、跌破 20MA 出場 −9%。", "ma_trend"),
     ("均線", "不成立", "短期多頭排列＋60 日線向上", "同上", 10.6, -72.6, 3.7, 16.9, "2005~2026", "", "ma_trend"),
     ("均線", "不成立", "長期多頭排列剛成形（5>10>20>60>120>240）", "同上", 11.7, -65.0, 4.2, 18.7, "2005~2026", "", "ma_trend"),
-    ("CB（鄭詩翰）", "部分", "站上轉換價（買 CB）", "轉換價值由 100 以下站上 100、20 天前 <95；10 份、持有 60 日",
-     8.8, -19.7, 9.5, 5.9, "2017~2026", "訊號回測通過；實際資金曲線年化不高但回落小。持有 20 日 −1.6%。", "cb_portfolio"),
-    ("CB（鄭詩翰）", "部分", "快到期條件（買 CB）", "剩餘 <1 年、餘額 >50%、轉換價值 ≥75、股價站上 87 日線；持有 60 日",
-     4.9, -8.6, 3.1, 7.2, "2017~2026", "每筆平均 +4%、盈虧比 4，但一年只約 13 次，資金大多閒置。", "cb_portfolio"),
-    ("CB（鄭詩翰）", "部分", "CB 爆量（買 CB）", "CB 量 ≥5 倍均量、不跌、價格 ≤130", 6.6, -21.2, 5.7, 5.7, "2017~2026", "訊號回測未通過；靠少數大賺，賺錢機率 30%。", "cb_portfolio"),
-    ("CB（鄭詩翰）", "不成立", "CB 過高股未過高（買 CB）", "", 1.8, -20.9, 1.8, 1.8, "2017~2026", "", "cb_portfolio"),
-    ("CB（鄭詩翰）", "不成立", "股崩 CB 撐（買 CB）", "", -6.5, -48.4, -7.2, -6.2, "2017~2026", "", "cb_portfolio"),
-    ("CB（鄭詩翰）", "不成立", "上市滿一年（買 CB）", "", -2.9, -26.4, -2.0, -4.0, "2017~2026", "", "cb_portfolio"),
-    ("對照", "不成立", "每月隨機買 CB（≤120 元）", "10 份、持有 60 日", -1.2, -18.0, 1.0, 1.8, "2017~2026", "CB 兩個月大多不太動，扣成本後微虧。", "cb_portfolio"),
     # 短線事件（2026-11-03 新增；規則細節之後再補，先只列標題）
     # 多策略組合（research/multi_strat.py，一筆資金分 25 份，同一天短線事件優先、主力營收補滿）
     ("多策略組合", "成立", "主力營收＋除權息＋第二次處置放空（25 份）", "營收加速為主力；除權息前一天買（殖利率 ≥6%）、前 10 天買、第二次處置前放空搶閒置份數",
@@ -335,6 +326,37 @@ def hold_of(r: dict) -> str:
     return "—"
 
 
+def cb_rows() -> list[dict]:
+    """CB 策略：直接讀 research/cb_annual.py 存的年化結果（和 CB 策略頁同一份數字，原價手續費）"""
+    st_path = Path(__file__).resolve().parent.parent / "data" / "state" / "cb_sig.json"
+    try:
+        st = json.loads(st_path.read_text())
+    except (OSError, ValueError):
+        return []
+    from pipeline import cbsig
+    port, rng = st.get("port") or {}, st.get("port_range") or ["2017", ""]
+    period = f"{rng[0][:4]}~{(rng[1] or '')[:4]}"
+    names = {k: (n, kind, rule) for k, n, kind, rule, _ in cbsig.SIGNALS}
+    p1 = lambda x: None if x is None else round(x * 100, 1)  # noqa: E731
+    rows = []
+    for k, P in port.items():
+        x = P[P["best"]]
+        if k == "_base":
+            nm, cat, verdict, rule = "每月隨機買 CB（≤120 元）", "對照", "不成立", "每月第一個交易日隨機買、10 份"
+        else:
+            n, kind, rule = names.get(k, (k, "", ""))
+            nm, cat, verdict = f"{n}（{P['side']}）", "CB（鄭詩翰）", P["verdict"]
+        other = "h20" if P["best"] == "h60" else "h60"
+        r = {"cat": cat, "verdict": verdict, "nm": nm, "rule": f"{rule}；10 份、持有 {P['best'][1:]} 日、每邊滑價 0.5%",
+             "cagr": p1(x["cagr"]), "mdd": p1(x["mdd"]), "early": p1(x["early"]), "late": p1(x["late"]), "period": period,
+             "memo": f"持有 {other[1:]} 日：年化 {p1(P[other]['cagr'])}%。", "script": "cb_annual",
+             "tmean": p1(x["mean"]), "twin": round((x["win"] or 0) * 100), "tpay": x["payoff"], "tyear": x["per_year"],
+             "tinv": round((x["invested"] or 0) * 100), "thold": int(P["best"][1:]),
+             "turns": round(x["per_year"] / 10, 2)}
+        rows.append(r)
+    return rows
+
+
 def main():
     keys = ["cat", "verdict", "nm", "rule", "cagr", "mdd", "early", "late", "period", "memo", "script"]
     rows = [dict(zip(keys, r)) for r in ROWS] + family_rows() + value_rows()
@@ -343,6 +365,9 @@ def main():
         if r["nm"] in STATS:
             r["tmean"], r["twin"], r["tpay"], r["tyear"], r["tinv"], r["thold"] = STATS[r["nm"]]
         r["hold"] = hold_of(r)
+    for r in cb_rows():
+        r["hold"] = f"持有 {r['thold']} 日"
+        rows.append(r)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({"updated": UPDATED, "note": NOTE, "caveats": CAVEATS, "rows": rows}, ensure_ascii=False, indent=1))
     print(f"寫入 {OUT}（{len(rows)} 筆）")
