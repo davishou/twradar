@@ -185,4 +185,17 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      # GitHub Pages 偶爾回「Deployment failed, try again later」：失敗就等一下再試，最多 3 次
       - uses: actions/deploy-pages@v4
+        id: deploy1
+        continue-on-error: true
+      - if: steps.deploy1.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/deploy-pages@v4
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+      - if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        run: sleep 180
+      - uses: actions/deploy-pages@v4
+        if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
