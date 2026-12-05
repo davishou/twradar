@@ -345,6 +345,11 @@ def job_history(minutes: float = 40) -> None:
         archive.backfill_fundamentals(sources, minutes=minutes * 0.25)   # 月營收、季報歷史（2013 起）
     except Exception as e:  # noqa: BLE001
         log.exception("基本面回補失敗：%s", e)
+    try:   # 個股損益表（近 8 季＋近 4 年，#/fs/<代號>）
+        from . import fs
+        fs.run()
+    except Exception as e:  # noqa: BLE001
+        log.exception("個股損益表失敗：%s", e)
     try:   # 可轉債行情 2007 起、資訊看板 2017 起
         from . import cb
         cb.backfill(minutes=minutes * 0.15)

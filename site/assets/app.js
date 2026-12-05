@@ -24,7 +24,7 @@ const pc = (n, d = 2) => n == null ? '<span class="muted">—</span>' : `<span c
 const yi = n => n == null ? "—" : Math.abs(n) >= 1e8 ? fx(n / 1e8, 2) + " 億" : fx(n / 1e4, 0) + " 萬";
 const mk = m => `<span class="mk" title="${m === "TWSE" ? "上市" : "上櫃"}">${m === "TWSE" ? "市" : "櫃"}</span>`;
 let CBIDX = {};   // {股票代號: {cb: 檔數, ipo: 狀態}}（cb_index.json）
-const stockLink = (code, name) => `<a href="#/stock/${esc(code)}">${esc(name || code)}</a>${CBIDX[code]?.ipo ? ` <a class="tag ipo" href="#/cbipo" title="可轉債 ${esc(CBIDX[code].ipo)}">IPO</a>` : ""}`;
+const stockLink = (code, name) => `<a href="#/stock/${esc(code)}">${esc(name || code)}</a>${/^\d{4}$/.test(code || "") ? ` <a class="fsl" href="#/fs/${esc(code)}" title="損益表：近 8 季、近 4 年">財報</a>` : ""}${CBIDX[code]?.ipo ? ` <a class="tag ipo" href="#/cbipo" title="可轉債 ${esc(CBIDX[code].ipo)}">IPO</a>` : ""}`;
 
 /* ---------------- 小走勢圖 ----------------
    資料：spark.json（全部股票、最新一天）或每日漲停檔內嵌的 spark（只畫到那一天）。
@@ -1651,7 +1651,7 @@ P.stock = async (code) => {
   const cur = (disp?.current || []).find(x => x.code === code);
   const mine = [...(att?.items || []), ...(rev?.items || []), ...(ev?.items || []), ...(tr?.items || [])].filter(x => x.code === code);
   const name = h?.name || mine[0]?.name || dc?.name || cur?.name || "";
-  app.innerHTML = `<h1>${esc(name)} <span class="muted">${esc(code)}</span></h1>
+  app.innerHTML = `<h1>${esc(name)} <span class="muted">${esc(code)}</span> <a class="fsl big" href="#/fs/${esc(code)}">看財報</a></h1>
     <p class="sub">${h ? `近期共 ${h.events.length} 次漲停。` : "近期沒有漲停紀錄。"}${cur ? ` <span class="tag warn">處置中，${md(cur.exit)} 出關</span>` : ""}${dc ? ` <span class="tag up">差 ${dc.need} 次就處置</span>` : ""}</p>
     ${SPARK[code] ? `<div class="panel spkpage">${spkInfo({code, name, rec: SPARK[code]})}</div>` : ""}
     <h2>漲停紀錄</h2><div id="e"></div>
@@ -1969,9 +1969,66 @@ P.rebound = async () => {
       跌停 2015/6 以前用 7%。VIX 是美國的恐慌指數。程式：pipeline/rebound.py，每晚更新。</p>`;
 };
 
+// ---------------- 個股損益表 #/fs/<代號>（pipeline/fs.py → fs/<代號>.json） ----------------
+P.fs = async (code) => {
+  setTitle(`${code} 財報`);
+  const js = code ? await load(`fs/${code}.json`) : null;
+  if (!js) { app.innerHTML = `<h1>財報 <span class="muted">${esc(code || "")}</span></h1>${emptyBox("找不到這檔的季報資料（只有上市櫃普通股，2013 起）")}`; return; }
+  let mode = "q";
+  try { mode = localStorage.getItem("fsmode") || "q"; } catch (e) { /* 無痕模式 */ }
+  const bil = v => v == null ? "—" : (Math.abs(v) >= 1e5 ? fx(v / 1e5, 2) : fx(v / 1e3, 1) + "<small>百萬</small>");   // 千元 → 億
+  const pct = (a, b) => a == null || b == null || b === 0 ? null : a / b * 100;
+  const gr = (a, b) => a == null || b == null || b <= 0 ? null : (a / b - 1) * 100;
+  const cls = v => v == null ? "muted" : v > 0 ? "up" : v < 0 ? "down" : "";
+  const g = v => v == null ? '<span class="muted">—</span>' : `<span class="${cls(v)}">${v > 0 ? "+" : ""}${v.toFixed(1)}%</span>`;
+  const m = v => v == null ? '<span class="muted">—</span>' : `${v.toFixed(1)}%`;
+  const render = () => {
+    const all = js[mode] || [];
+    const n = mode === "q" ? 8 : 4, lag = mode === "q" ? 4 : 1;      // 年增：季比去年同季、年比前一年
+    const rows = all.slice(0, n);
+    const prev = i => all[i + lag];
+    // [期別, 營收, 毛利, 營業利益, 業外, 稅前, EPS]
+    const L = [
+      ["營業收入（億）", r => bil(r[1]), "b"],
+      ["　年增率", (r, i) => g(gr(r[1], prev(i)?.[1])), "s"],
+      ["營業毛利（億）", r => bil(r[2]), ""],
+      ["　毛利率", r => m(pct(r[2], r[1])), "s"],
+      ["營業利益（億）", r => bil(r[3]), ""],
+      ["　營業利益率", r => m(pct(r[3], r[1])), "s"],
+      ["業外收支（億）", r => bil(r[4]), ""],
+      ["稅前淨利（億）", r => bil(r[5]), ""],
+      ["　稅前淨利率", r => m(pct(r[5], r[1])), "s"],
+      ["EPS（元）", r => r[6] == null ? "—" : `<b class="${cls(r[6])}">${r[6].toFixed(2)}</b>`, "b"],
+      ["　EPS 年增", (r, i) => { const p = prev(i)?.[6]; return p == null || r[6] == null ? '<span class="muted">—</span>' : p <= 0 ? `<span class="small muted">${r[6] > 0 ? "轉盈" : "續虧"}</span>` : g(gr(r[6], p)); }, "s"],
+    ];
+    // 小圖：營收柱＋EPS 柱（舊→新）
+    const ser = rows.slice().reverse();
+    const W = 520, H = 120, bw = W / ser.length;
+    const mx = Math.max(...ser.map(r => r[1] || 0)) || 1;
+    const emx = Math.max(...ser.map(r => Math.abs(r[6] || 0))) || 1;
+    const svg = `<svg viewBox="0 0 ${W} ${H + 18}" class="fschart" role="img" aria-label="營收與 EPS">
+      ${ser.map((r, i) => { const h1 = (r[1] || 0) / mx * (H - 10), h2 = Math.abs(r[6] || 0) / emx * (H - 10);
+        return `<rect x="${i * bw + bw * 0.12}" y="${H - h1}" width="${bw * 0.36}" height="${h1}" class="rv"><title>${esc(r[0])} 營收 ${fx((r[1] || 0) / 1e5, 2)} 億</title></rect>
+          <rect x="${i * bw + bw * 0.52}" y="${H - h2}" width="${bw * 0.36}" height="${h2}" class="${(r[6] || 0) < 0 ? "en" : "ep"}"><title>${esc(r[0])} EPS ${r[6]}</title></rect>
+          <text x="${i * bw + bw / 2}" y="${H + 13}" class="t">${esc(mode === "q" ? r[0].slice(2) : r[0])}</text>`; }).join("")}
+    </svg>`;
+    document.getElementById("fsbody").innerHTML = `
+      <div class="panel fsc">${svg}<p class="small muted"><span class="lg rv"></span>營收　<span class="lg ep"></span>EPS（綠色＝虧損）</p></div>
+      <div class="tw"><table class="fst"><thead><tr><th></th>${rows.map(r => `<th class="num">${esc(mode === "q" ? r[0].replace("Q", " Q") : r[0])}</th>`).join("")}</tr></thead>
+        <tbody>${L.map(([lab, f, k]) => `<tr class="${k}"><th>${lab}</th>${rows.map((r, i) => `<td class="num">${f(r, i)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  };
+  app.innerHTML = `<h1>${esc(js.name || "")} <span class="muted">${esc(code)}</span> <span class="small muted">${esc(js.industry || "")}</span></h1>
+    <p class="sub"><a href="#/stock/${esc(code)}">← 個股頁</a>　損益表（合併、千元換算成億元；單季＝累計數相減，第 4 季＝全年 − 前三季）。資料來源：公開資訊觀測站季報。</p>
+    <div class="toolbar"><span class="chips" id="fsm"></span></div>
+    <div id="fsbody"></div>
+    <p class="small muted">年增率：季報和去年同一季比、年報和前一年比。EPS 單季用累計 EPS 相減，股本變動大時會有誤差。季報公布期限：Q1 5/15、Q2 8/14、Q3 11/14、年報 3/31。</p>`;
+  chips(document.getElementById("fsm"), [["q", "近 8 季"], ["y", "近 4 年"]], mode, v => { mode = v; try { localStorage.setItem("fsmode", v); } catch (e) { /* 無痕模式 */ } render(); });
+  render();
+};
+
 // ---------------- router ----------------
 const routes = {"": P.home, rebound: P.rebound, daily: P.daily, nextday: P.nextday, stats: P.stats, commentary: P.commentary,
-  att: P.att, fin: P.fin, rev: P.rev, treasury: P.treasury, events: P.events, borrow: P.borrow, cb: P.cb, cbsig: P.cbsig, cbipo: P.cbipo, private: P.private, disposal: P.disposal, etf: P.etf, stock: P.stock, mkt: P.mkt, picks: P.picks, bt: P.bt};
+  att: P.att, fin: P.fin, rev: P.rev, treasury: P.treasury, events: P.events, borrow: P.borrow, cb: P.cb, cbsig: P.cbsig, cbipo: P.cbipo, private: P.private, disposal: P.disposal, etf: P.etf, stock: P.stock, fs: P.fs, mkt: P.mkt, picks: P.picks, bt: P.bt};
 async function route() {
   const [path] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, arg] = path.split("/");
