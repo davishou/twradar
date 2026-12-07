@@ -1,1 +1,1 @@
-{"open":[],"closed":[],"planned":[]}
+{"open":[],"closed":[],"planned":[{"code":"6121","name":"新普","ex":"2026-12-23","yield":0.0403,"side":"long","hedge":true,"strat":"除權息前10天買","entry":"2026-12-08","entry_at":"收盤","exit":"2026-12-22","exit_at":"收盤"}]}
