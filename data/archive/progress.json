@@ -363,9 +363,9 @@
   "2026-12-25"
  ],
  "fails": {},
- "last_run": "2026-12-29 16:37",
+ "last_run": "2026-12-30 16:33",
  "oldest": "2004-02-11",
- "n_days": 5633,
+ "n_days": 5634,
  "stopped": "完成",
  "complete": true,
  "notice_months": [
@@ -2047,12 +2047,12 @@
    "punish": 165
   },
   "2026": {
-   "quotes": 239,
-   "inst": 239,
-   "margin": 239,
-   "val": 238,
-   "notices": 239,
-   "punish": 222
+   "quotes": 240,
+   "inst": 240,
+   "margin": 240,
+   "val": 239,
+   "notices": 240,
+   "punish": 223
   }
  },
  "notice_empty": {
@@ -2297,7 +2297,7 @@
   }
  },
  "fund_run": {
-  "at": "2026-12-29 16:37",
+  "at": "2026-12-30 16:33",
   "revenue": 0,
   "fin": 0,
   "stopped": "完成",
@@ -2767,11 +2767,11 @@
    "2026-10-26",
    "2026-12-25"
   ],
-  "last_run": "2026-12-29 16:37",
+  "last_run": "2026-12-30 16:33",
   "fetched": 0,
   "stopped": "完成",
-  "quotes_days": 4928,
-  "board_days": 2435
+  "quotes_days": 4929,
+  "board_days": 2437
  },
  "stage1_done": "2026-10-28"
 }
